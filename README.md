@@ -4,8 +4,6 @@
 
 **3DMarkdown** is a lightweight extension of Markdown that adds a *depth axis* to documents. Every block or inline span can be tagged with `{depth=N}`, and a renderer or editor can cut the document at any depth threshold to produce a coherent, standalone output — from a one-line abstract to a full lab notebook — from the same source file.
 
-![web-editor](static/demo_web_editor.gif)
-
 ---
 
 ## Motivation
@@ -91,8 +89,7 @@ threedmd/
 ├── obsidian-plugin/      # Obsidian plugin (TypeScript)
 │   ├── src/main.ts
 │   └── manifest.json
-├── web-editor/           # Single-page browser editor
-│   └── src/
+├── skills/3dmd/          # Agent skill (SKILL.md) for AI coding agents
 ├── examples/             # Example .3dmd documents
 ├── tests/
 └── docs/
@@ -121,10 +118,16 @@ threedmd inspect experiment.3dmd
 ### Pandoc filter (recommended pipeline)
 
 ```bash
-pandoc --lua-filter threedmd.lua -M depth=2 experiment.3dmd -o summary.pdf
+pandoc --lua-filter pandoc-filter/threedmd.lua -M depth=2 experiment.3dmd -o summary.pdf
 ```
 
-This integrates cleanly into existing Pandoc/Quarto workflows with no intermediate files.
+This integrates cleanly into existing Pandoc/Quarto workflows with no intermediate files. The depth can also be set with a `depth:` field in the YAML front matter; with no depth, everything is shown.
+
+Pandoc's Markdown reader merges a tag line with the block below it, so the filter reads the input files itself and renders them with the same rules as `threedmd render` before Pandoc parses them. As a result:
+
+- The input must be a file, not stdin.
+- Run it before any other filter, since it replaces the document body.
+- The rendered text is parsed as Pandoc `markdown`. For another flavour, add `-M threedmd-from=gfm` (or any other Pandoc input format).
 
 ### Obsidian plugin
 
@@ -135,9 +138,17 @@ Install from the community plugins directory or manually from `obsidian-plugin/`
 
 ![obsidian-plugin](static/demo_obsidian_plugin.gif)
 
-### Web editor
+### Agent skill
 
-A no-dependency single HTML file. Open any `.md` or `.3dmd` file, drag the depth slider, see a live preview. Available at `web-editor/index.html`.
+[`skills/3dmd/SKILL.md`](skills/3dmd/SKILL.md) is an [Agent Skill](https://agentskills.io) that teaches AI agents (Claude Code and other compatible tools) the 3dmd syntax, how tags combine and how to check a document by rendering it. To install it for Claude Code, link it into your skills folder:
+
+```bash
+# All projects
+mkdir -p ~/.claude/skills && ln -s /path/to/3dmd/skills/3dmd ~/.claude/skills/3dmd
+
+# One project (run from that project's root)
+mkdir -p .claude/skills && ln -s /path/to/3dmd/skills/3dmd .claude/skills/3dmd
+```
 
 ---
 
@@ -168,7 +179,7 @@ Set `ANTHROPIC_API_KEY` in your environment. All LLM calls are optional; the cor
 
 ## Status
 
-Early-stage. Core parser and renderer are functional. Pandoc filter is functional. Obsidian plugin and web editor are scaffolded.
+Early-stage. Core parser and renderer are functional. Pandoc filter is functional. Obsidian plugin is scaffolded.
 
 Contributions welcome — see [CONTRIBUTING.md](docs/CONTRIBUTING.md).
 
