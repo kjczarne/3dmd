@@ -1,4 +1,4 @@
-# 3DMarkdown Specification v0.1
+# 3DMarkdown Specification v1.0
 
 > Canonical reference for the 3DMarkdown depth-tag format.
 
@@ -305,6 +305,6 @@ Conforming implementations SHOULD:
 
 ## 8. Versioning
 
-This document describes version 0.1 of the 3DMarkdown specification.
+This document describes version 1.0 of the 3DMarkdown specification.
 The version is surfaced in the `threedmd --version` CLI output and in the
 `__version__` attribute of the Python library.
