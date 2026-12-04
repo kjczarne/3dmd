@@ -75,7 +75,7 @@ def render(doc: Document, max_depth: int) -> str:
 def render_annotated(doc: Document, max_depth: int, mark_hidden: bool = True) -> str:
     """Like :func:`render` but retains hidden blocks as HTML comments.
 
-    Useful for the Obsidian plugin / web editor to show hidden content in a
+    Useful for editor previews such as the Obsidian plugin to show hidden content in a
     dimmed state without losing it from the document.
 
     Parameters
