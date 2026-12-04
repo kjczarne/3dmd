@@ -102,8 +102,8 @@ threedmd/
 ### CLI
 
 ```bash
-# Install
-pip install threedmd
+# Install (not yet published on PyPI)
+pip install "git+https://github.com/kjczarne/3dmd"
 
 # Render at depth ≤ 2
 threedmd render --depth 2 experiment.3dmd
@@ -131,10 +131,11 @@ Pandoc's Markdown reader merges a tag line with the block below it, so the filte
 
 ### Obsidian plugin
 
-Install from the community plugins directory or manually from `obsidian-plugin/`. The plugin adds:
+The plugin is not yet in the community plugin directory. To install it manually, build it with `make plugin` (needs Node.js and npm), copy `main.js`, `manifest.json` and `styles.css` from `obsidian-plugin/` to `<vault>/.obsidian/plugins/threedmd/`, and enable **3DMarkdown** under *Settings → Community plugins*. The plugin adds:
 
-- A **depth slider** in the reading/live-preview toolbar
-- At the selected depth, out-of-scope blocks are **dimmed** (not hidden) in edit mode and **hidden** in reading mode
+- Commands to change the depth: **Increase depth level** (`Ctrl+Shift+→`), **Decrease depth level** (`Ctrl+Shift+←`), **Set depth level…** and **Reset depth (show all)**. The status bar shows the current depth.
+- In live preview, content beyond the selected depth is **dimmed**.
+- In reading view, blocks beyond the selected depth **collapse** to a faint line that expands on hover, and inline text beyond it is **hidden**.
 
 ![obsidian-plugin](static/demo_obsidian_plugin.gif)
 
@@ -159,10 +160,10 @@ The `threedmd` library exposes optional Anthropic API integration for:
 | Task | Command |
 |------|---------|
 | Auto-tag an existing document | `threedmd autotag experiment.md` |
-| Generate missing lower-depth summaries | `threedmd summarise --target-depth 1 experiment.3dmd` |
+| Generate missing lower-depth summaries | `threedmd generate --target-depth 1 experiment.3dmd` |
 | Coherence repair after rendering | `threedmd repair --depth 2 experiment.3dmd` |
 
-Set `ANTHROPIC_API_KEY` in your environment. All LLM calls are optional; the core renderer has zero external dependencies.
+Install with the `llm` extra, `pip install "threedmd[llm] @ git+https://github.com/kjczarne/3dmd"`, and set `ANTHROPIC_API_KEY` in your environment. All LLM calls are optional; the core renderer has zero external dependencies.
 
 ---
 
@@ -179,9 +180,18 @@ Set `ANTHROPIC_API_KEY` in your environment. All LLM calls are optional; the cor
 
 ## Status
 
-Early-stage. Core parser and renderer are functional. Pandoc filter is functional. Obsidian plugin is scaffolded.
+Version 1.0.0, implementing version 1.0 of the [specification](docs/SPEC.md).
 
-Contributions welcome — see [CONTRIBUTING.md](docs/CONTRIBUTING.md).
+- **Python library and CLI** (`render`, `inspect`): complete; the parser and renderer are covered by the test suite. Not yet published on PyPI; install from GitHub as shown under [CLI](#cli).
+- **Pandoc filter:** gives the same output as the CLI, which the test suite checks when Pandoc is installed. The input must be a file.
+- **Obsidian plugin:** works, but has to be built from source; it is not yet in the community plugin directory. In a few cases it applies inline tags differently from the specification:
+  - In live preview, a trailing tag reaches back only to the start of its line. In reading view, it reaches back only to the nearest formatting, such as bold text or a link.
+  - In reading view, an inline span does not carry over into the next paragraph.
+  - Tag-like text inside code or math may be treated as a tag instead of being left alone.
+- **LLM helpers** (`autotag`, `generate`, `repair`): optional, and not covered by the test suite.
+- **Agent skill:** new in 1.0.0.
+
+Contributions are welcome: open an issue or a pull request.
 
 ---
 
