@@ -145,8 +145,12 @@ At `max_depth=1` renders as:
 
 An **inline depth tag** is the suffix `{depth=N}` (or shortform `{dN}`)
 appended immediately after a text run within a paragraph. It applies to the
-text **preceding** it, back to the previous inline tag or the start of the
-paragraph, whichever comes first.
+text **preceding** it, back to the previous inline tag or span marker, or to
+the start of the paragraph, list item, heading or table row it is in,
+whichever is closer. A tag inside a soft-wrapped paragraph therefore reaches
+across line breaks, but a tag on one list item never reaches into the items
+before it. When an element is dropped, its line break goes with it, so no
+blank line is left behind.
 
 **Example:**
 
@@ -160,13 +164,37 @@ LST-07 showed a secondary eclipse depth requiring follow-up{d3}.
 
 At `max_depth=1`, only `"We found three transit candidates"` is rendered.
 
-### 3.5 Untagged content
+**Example — list items:**
+
+```markdown
+- LST-07: period 3.4 d
+- LST-11: period 1.9 d{d2}
+- LST-19: period 5.7 d
+```
+
+At `max_depth=1` renders as the first and last items only.
+
+### 3.5 Tags inside tagged blocks
+
+Inline depth tags (§3.4) and inline spans (§3.3) may also appear inside a
+block-tagged block or a block span. Text there is rendered only when both its
+block depth and its inline depth are within the threshold. Untagged text in
+such a block takes the block's depth.
+
+```markdown
+{d2}
+Periods ranged from 1.0–5.7 d{d2}, with false-alarm probabilities below 0.005{d3}.
+```
+
+At `max_depth=2` renders as `Periods ranged from 1.0–5.7 d.`
+
+### 3.6 Untagged content
 
 Content without any depth tag is **always rendered** regardless of the depth
 threshold. Use this for headings, figure captions, table headers, and any
 structural content that must appear at every abstraction level.
 
-### 3.6 Depth values
+### 3.7 Depth values
 
 - N is a positive decimal integer ≥ 1.
 - There is no upper bound. Authors may use as many layers as needed.
@@ -190,8 +218,9 @@ structural content that must appear at every abstraction level.
 
 - All content with no depth tag (untagged).
 - All block-tagged content with `depth ≤ N`.
-- Within an included block, all inline-tagged spans with `depth ≤ N`. Spans
-  with `depth > N` are dropped; the surrounding text is joined without them.
+- Within an included block, tagged or untagged, all inline-tagged spans with
+  `depth ≤ N`. Spans with `depth > N` are dropped; the surrounding text is
+  joined without them.
 
 `render(doc, max_depth=N)` **excludes**:
 
@@ -248,7 +277,11 @@ Conforming implementations MUST:
 - Recognise `{depth=N}` and shortform `{dN}` as block tags when either is the
   sole content of a line.
 - Recognise `{depth=N}` and shortform `{dN}` as inline tags when either appears
-  inside a paragraph.
+  inside a paragraph, and apply each to text no further back than the start of
+  its paragraph, list item, heading or table row (§3.4).
+- Process inline tags and inline spans in block-tagged blocks and block spans
+  as well as in untagged blocks (§3.5).
+- Let a block tag inside a block span override the span depth for that block.
 - Recognise `{start depth=N}` / `{sdN}` and `{end}` / `{e}` as span context
   markers when they are the sole content of a line; apply the span depth to all
   blocks between them.
@@ -258,8 +291,9 @@ Conforming implementations MUST:
   An unclosed inline span extends to end of document.
 - Treat untagged content as always-visible.
 - Produce output that is valid Markdown (no depth tags in output).
-- Not modify content inside fenced code blocks (verbatim regions are exempt
-  from depth-tag processing).
+- Not modify content inside fenced code blocks, inline code spans or TeX math
+  (`$…$` and `$$…$$`, delimited as Pandoc reads them). These verbatim regions
+  are exempt from depth-tag processing.
 
 Conforming implementations SHOULD:
 

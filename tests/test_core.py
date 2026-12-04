@@ -4,6 +4,8 @@ Tests for threedmd parser and renderer.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from threedmd.parser import parse
@@ -323,6 +325,137 @@ class TestInlineSpans:
         doc = parse(source)
         assert "Block span content." not in render(doc, max_depth=1)
         assert "Untagged after." in render(doc, max_depth=1)
+
+
+TAG_RE = re.compile(r"\{(?:d|depth=|sd|start depth=)\d+\}|\{(?:e|end)\}")
+
+
+class TestTagsInsideTaggedBlocks:
+    """Inline tags and spans are processed inside block-tagged blocks and block spans."""
+
+    def test_trailing_tag_inside_block_tag(self):
+        source = "{d2}\nSummary{d2}, with detail{d3}."
+        doc = parse(source)
+        assert render(doc, max_depth=1) == ""
+        assert render(doc, max_depth=2) == "Summary."
+        assert render(doc, max_depth=3) == "Summary, with detail."
+
+    def test_inline_span_inside_block_tag(self):
+        source = "{depth=2}\nBase. {sd3}Detail.{e} End."
+        doc = parse(source)
+        assert render(doc, max_depth=2) == "Base.  End."
+        assert render(doc, max_depth=3) == "Base. Detail. End."
+
+    def test_trailing_tag_inside_block_span(self):
+        source = "{sd2}\nSpan text{d3} kept.\n\nSecond para.\n{e}"
+        doc = parse(source)
+        assert render(doc, max_depth=1) == ""
+        assert render(doc, max_depth=2) == "kept.\n\nSecond para."
+        assert render(doc, max_depth=3) == "Span text kept.\n\nSecond para."
+
+    def test_block_tag_inside_span_overrides_span_depth(self):
+        source = "{sd2}\nSpan para.\n\n{d3}\nOverride para.\n{e}"
+        doc = parse(source)
+        assert [b.depth for b in doc.blocks] == [2, 3]
+        assert render(doc, max_depth=2) == "Span para."
+        assert render(doc, max_depth=3) == "Span para.\n\nOverride para."
+
+    def test_inline_depths_inside_tagged_blocks_counted(self):
+        doc = parse("{d2}\nA{d4}.")
+        assert doc.depth_levels() == [2, 4]
+
+    def test_no_tags_leak_at_any_depth(self):
+        source = (
+            "{d2}\nA{d3} b {sd4}c{e}.\n\n"
+            "{sd2}\nD{d3}.\n\n{d4}\nE.\n{e}\n\n"
+            "Stray {e} close and empty {sd2}{e} span."
+        )
+        doc = parse(source)
+        for d in range(1, 6):
+            assert not TAG_RE.search(render(doc, max_depth=d))
+
+    def test_fence_inside_tagged_block_left_alone(self):
+        source = "{d2}\nSee this{d3}:\n```\nx = '{d3}'\n```"
+        doc = parse(source)
+        assert "x = '{d3}'" in render(doc, max_depth=2)
+        assert "See this" not in render(doc, max_depth=2)
+
+
+class TestTrailingTagReach:
+    """A trailing tag reaches back no further than its list item, heading or table row."""
+
+    def test_last_list_item(self):
+        doc = parse("- one\n- two\n- three{d2}")
+        assert render(doc, max_depth=1) == "- one\n- two"
+        assert render(doc, max_depth=2) == "- one\n- two\n- three"
+
+    def test_middle_list_item_leaves_no_blank_line(self):
+        doc = parse("- one\n- two{d2}\n- three")
+        assert render(doc, max_depth=1) == "- one\n- three"
+
+    def test_first_list_item(self):
+        doc = parse("1. one{d2}\n2. two")
+        assert render(doc, max_depth=1) == "2. two"
+
+    def test_nested_list_item(self):
+        doc = parse("- parent\n  - child{d3}\n- sibling")
+        assert render(doc, max_depth=2) == "- parent\n- sibling"
+
+    def test_list_item_continuation_line(self):
+        doc = parse("- one\n- two wraps\n  onto a second line{d2}")
+        assert render(doc, max_depth=1) == "- one"
+
+    def test_list_in_blockquote(self):
+        doc = parse("> - one\n> - two{d2}")
+        assert render(doc, max_depth=1) == "> - one"
+
+    def test_paragraph_before_list(self):
+        doc = parse("Intro:\n- a{d2}\n- b")
+        assert render(doc, max_depth=1) == "Intro:\n- b"
+
+    def test_heading_followed_directly_by_text(self):
+        doc = parse("## Methods\nWe did X.{d2}\n## Results\nY.")
+        assert render(doc, max_depth=1) == "## Methods\n## Results\nY."
+
+    def test_table_row(self):
+        doc = parse("| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |{d3}")
+        assert render(doc, max_depth=2) == "| a | b |\n|---|---|\n| 1 | 2 |"
+
+    def test_wrapped_paragraph_still_reaches_across_lines(self):
+        doc = parse("Six years{d1}, starting in Poland\nin 1939{d2}.")
+        assert render(doc, max_depth=1) == "Six years."
+        assert render(doc, max_depth=2) == "Six years, starting in Poland\nin 1939."
+
+    def test_items_with_partial_tags(self):
+        doc = parse("- one{d1}, detail{d3}\n- two")
+        assert render(doc, max_depth=1) == "- one\n- two"
+
+
+class TestVerbatimRegions:
+    """Tag-like text inside inline code and TeX math is left alone."""
+
+    def test_inline_code(self):
+        doc = parse("Write `x{d2}` or ``{e}`` to tag{d3}.")
+        assert render(doc, max_depth=1) == "."
+        assert render(doc, max_depth=3) == "Write `x{d2}` or ``{e}`` to tag."
+
+    def test_inline_math(self):
+        doc = parse(r"Euler: $\mathrm{e}^x$ and $x_{d2}$.")
+        assert render(doc, max_depth=1) == r"Euler: $\mathrm{e}^x$ and $x_{d2}$."
+
+    def test_display_math(self):
+        doc = parse("{d2}\n$$\n\\sum_{d1} \\mathrm{e}\n$$")
+        assert render(doc, max_depth=1) == ""
+        assert render(doc, max_depth=2) == "$$\n\\sum_{d1} \\mathrm{e}\n$$"
+
+    def test_dollar_amounts_are_not_math(self):
+        doc = parse("It cost $5 and $10{d2}.")
+        assert render(doc, max_depth=1) == "."
+
+    def test_tagged_text_containing_code(self):
+        doc = parse("Run `make`{d2}, then wait.")
+        assert render(doc, max_depth=1) == ", then wait."
+        assert render(doc, max_depth=2) == "Run `make`, then wait."
 
 
 class TestDepthSummary:

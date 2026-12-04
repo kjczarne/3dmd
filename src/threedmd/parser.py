@@ -35,6 +35,7 @@ Span tags are normalised into per-block depth tags before split/parse.
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import dataclass, field
 from typing import Iterator
@@ -68,6 +69,15 @@ _INLINE_MARKER_RE = re.compile(
 # Keep the simple regex for code that only needs to detect *any* inline depth annotation.
 _INLINE_TAG_RE = re.compile(r"\{d(?:epth=)?(?P<depth>\d+)\}")
 
+# Block tag: {depth=N} or {dN} on a line by itself.
+_BLOCK_TAG_LINE_RE = re.compile(r"^[ \t]*\{d(?:epth=)?\d+\}[ \t]*$")
+
+# A line that starts its own Markdown element within a block: a list item,
+# an ATX heading or a table row, optionally inside a blockquote.
+_ELEMENT_LINE_RE = re.compile(
+    r"[ \t]*(?:>[ \t]?)*(?:(?P<heading>#{1,6}(?:[ \t]|$))|[-*+][ \t]|\d{1,9}[.)][ \t]|\|)"
+)
+
 # Span start tag: {start depth=N} or {sdN} on a line by itself.
 _SPAN_START_RE = re.compile(r"^[ \t]*\{(?:start[ \t]+depth=|sd)(?P<depth>\d+)\}[ \t]*$")
 
@@ -76,6 +86,21 @@ _SPAN_END_RE = re.compile(r"^[ \t]*\{(?:end|e)\}[ \t]*$")
 
 # Fenced code block: ``` or ~~~ with optional info string
 _FENCE_RE = re.compile(r"^(?P<fence>`{3,}|~{3,})[^\n]*\n.*?\n(?P=fence)", re.MULTILINE | re.DOTALL)
+
+# Inline code span: a backtick run closed by a run of the same length, within
+# one paragraph.
+_CODE_SPAN_RE = re.compile(
+    r"(?<![`\\])(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)",
+    re.DOTALL,
+)
+
+# TeX math as Pandoc reads it: $$…$$, or $…$ where the opening $ is not
+# followed by a space and the closing $ is not preceded by a space or followed
+# by a digit, so that "$5 and $10" is not math.
+_MATH_RE = re.compile(
+    r"(?<![\\$])\$\$(?:(?!\n[ \t]*\n)[^$])+?\$\$"
+    r"|(?<![\\$])\$(?![\s$])(?:[^$\\\n]|\\.|\n(?![ \t]*\n))+?(?<![\s\\])\$(?!\d)"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +169,7 @@ class Document:
 def _normalize_span_tags(text: str) -> str:
     """Expand {start depth=N}/{sdN}...{end}/{e} regions into per-block {depth=N} tags.
 
-    Must be called after _protect_fences so fence placeholders are opaque tokens
+    Must be called after _protect_verbatim so placeholders are opaque tokens
     that won't be mistaken for depth tags and don't need special handling here.
     """
     lines = text.split("\n")
@@ -172,6 +197,10 @@ def _normalize_span_tags(text: str) -> str:
             if line.strip() == "":
                 at_block_start = True
                 result.append(line)
+            elif _BLOCK_TAG_LINE_RE.match(line):
+                # A block's own tag overrides the span depth for that block (§3.2).
+                result.append(line)
+                at_block_start = False
             else:
                 if at_block_start:
                     result.append(f"{{depth={active_depth}}}")
@@ -183,25 +212,24 @@ def _normalize_span_tags(text: str) -> str:
     return "\n".join(result)
 
 
-def _protect_fences(text: str) -> tuple[str, dict[str, str]]:
-    """Replace fenced code blocks with placeholder tokens to prevent
-    depth-tag regex from matching inside them."""
+def _protect_verbatim(text: str) -> tuple[str, dict[str, str]]:
+    """Replace fenced code blocks, inline code spans and TeX math with
+    placeholder tokens to prevent depth-tag regex from matching inside them."""
     vault: dict[str, str] = {}
-    counter = 0
 
     def _replace(m: re.Match) -> str:  # type: ignore[type-arg]
-        nonlocal counter
-        token = f"\x00FENCE{counter}\x00"
+        token = f"\x00VERBATIM{len(vault)}\x00"
         vault[token] = m.group(0)
-        counter += 1
         return token
 
-    protected = _FENCE_RE.sub(_replace, text)
-    return protected, vault
+    for pattern in (_FENCE_RE, _CODE_SPAN_RE, _MATH_RE):
+        text = pattern.sub(_replace, text)
+    return text, vault
 
 
-def _restore_fences(text: str, vault: dict[str, str]) -> str:
-    for token, original in vault.items():
+def _restore_verbatim(text: str, vault: dict[str, str]) -> str:
+    # Newest first: a later region (math) may contain an earlier token (code).
+    for token, original in reversed(vault.items()):
         text = text.replace(token, original)
     return text
 
@@ -228,6 +256,23 @@ def _split_blocks(text: str) -> Iterator[tuple[str, int | None]]:
             yield para, None
 
 
+def _element_starts(raw: str) -> list[int]:
+    """Return the positions of the newlines in *raw* that separate one Markdown
+    element from the next: the newline before a list item, heading or table
+    row, and the newline after a heading.  A trailing tag never reaches back
+    past one of these (§3.4)."""
+    starts: list[int] = []
+    offset = 0
+    after_heading = False
+    for line in raw.split("\n"):
+        m = _ELEMENT_LINE_RE.match(line)
+        if offset and (m or after_heading):
+            starts.append(offset - 1)
+        after_heading = bool(m and m.group("heading"))
+        offset += len(line) + 1
+    return starts
+
+
 def _parse_inline(
     raw: str,
     entry_depth: int | None = None,
@@ -248,6 +293,12 @@ def _parse_inline(
     ``InlineSpan`` objects together with an ``exit_depth`` that must be
     forwarded as the ``entry_depth`` of the next block (``None`` if no span
     is open at block end).
+
+    A trailing tag reaches back to the previous marker or to the start of the
+    list item, heading or table row it sits in, whichever is closer, so that
+    tagging one list item does not tag the items before it.  The newline in
+    front of such an element belongs to the element, so dropping it leaves no
+    blank line behind.
 
     Trailing tags and inline span opens interact as follows: a trailing tag
     annotates the text segment that precedes it, using the tag's own depth.
@@ -274,6 +325,7 @@ def _parse_inline(
     # Stack of open inline span depths (innermost last).
     span_stack: list[int] = [entry_depth] if entry_depth is not None else []
     pos = 0
+    element_starts = _element_starts(raw)
 
     def _current_span_depth() -> int | None:
         return span_stack[-1] if span_stack else None
@@ -282,10 +334,16 @@ def _parse_inline(
         text_before = raw[pos : m.start()]
 
         if m.lastgroup == "trail":
-            # Trailing depth tag: text_before gets this explicit depth.
+            # Trailing depth tag: the text back to the previous marker or the
+            # start of the current element gets this explicit depth.  Earlier
+            # text in the same segment keeps the current span depth.
             depth = int(m.group("trail"))
-            if text_before:
-                spans.append(InlineSpan(text=text_before, depth=depth))
+            i = bisect.bisect_left(element_starts, m.start()) - 1
+            start = element_starts[i] if i >= 0 and element_starts[i] > pos else pos
+            if start > pos:
+                spans.append(InlineSpan(text=raw[pos:start], depth=_current_span_depth()))
+            if m.start() > start:
+                spans.append(InlineSpan(text=raw[start : m.start()], depth=depth))
             pos = m.end()
 
         elif m.lastgroup == "open":
@@ -321,34 +379,35 @@ def parse(source: str) -> Document:
     source:
         Raw text of a ``.md`` or ``.3dmd`` file.
     """
-    protected, vault = _protect_fences(source)
+    protected, vault = _protect_verbatim(source)
     normalized = _normalize_span_tags(protected)
     blocks: list[Block] = []
 
     # Carry open inline spans across block boundaries (§3.3 cross-block spans).
     inline_span_depth: int | None = None
 
-    for raw_block, block_depth in _split_blocks(normalized):
-        # Restore fences inside the block text before further processing
-        raw_block = _restore_fences(raw_block, vault)
+    for protected_block, block_depth in _split_blocks(normalized):
+        raw_block = _restore_verbatim(protected_block, vault)
 
         # Detect verbatim blocks (fenced code that survived as-is)
-        is_verbatim = bool(_FENCE_RE.fullmatch(raw_block.strip()))
+        if _FENCE_RE.fullmatch(raw_block.strip()):
+            # Don't inline-parse verbatim blocks.  Inline span depth state is
+            # preserved unchanged across them.
+            blocks.append(Block(raw=raw_block, depth=block_depth, verbatim=True))
+            continue
 
-        if is_verbatim or block_depth is not None:
-            # Don't inline-parse verbatim blocks or already-block-tagged content.
-            # Inline span depth state is preserved unchanged across these blocks.
-            blocks.append(Block(raw=raw_block, depth=block_depth, verbatim=is_verbatim))
-        else:
-            spans, inline_span_depth = _parse_inline(raw_block, entry_depth=inline_span_depth)
-            # Only attach spans if any have a depth tag
-            has_tagged = any(s.depth is not None for s in spans)
-            blocks.append(
-                Block(
-                    raw=raw_block,
-                    depth=None,
-                    spans=spans if has_tagged else [],
-                )
-            )
+        # Inline-parse every other block, block-tagged or not.  Code and math
+        # in the block stay protected, so markers inside them are left alone.
+        spans, inline_span_depth = _parse_inline(protected_block, entry_depth=inline_span_depth)
+        for span in spans:
+            span.text = _restore_verbatim(span.text, vault)
+        # Attach spans when anything inline applies, so that no marker is ever
+        # emitted verbatim.
+        has_inline = any(s.depth is not None for s in spans) or bool(
+            _INLINE_MARKER_RE.search(protected_block)
+        )
+        blocks.append(
+            Block(raw=raw_block, depth=block_depth, spans=spans if has_inline else [])
+        )
 
     return Document(blocks=blocks, source=source)
